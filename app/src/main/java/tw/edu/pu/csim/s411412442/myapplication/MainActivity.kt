@@ -38,7 +38,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun ExamScreen(modifier: Modifier = Modifier) {
     Column(modifier = modifier) {
-        Text( "楊子青" )
+        Text( "沈禺宏" )
 
         Spacer(modifier = Modifier.height(20.dp))
 
