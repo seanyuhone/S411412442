@@ -2,6 +2,8 @@
 package tw.edu.pu.csim.s411412442.myapplication
 
 import android.os.Bundle
+import android.os.SystemClock
+
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -29,7 +31,23 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.Alignment
 
+import com.google.mlkit.common.model.DownloadConditions
+import com.google.mlkit.common.model.RemoteModelManager
+
+import com.google.mlkit.vision.digitalink.recognition.DigitalInkRecognition
+import com.google.mlkit.vision.digitalink.recognition.DigitalInkRecognitionModel
+import com.google.mlkit.vision.digitalink.recognition.DigitalInkRecognitionModelIdentifier
+import com.google.mlkit.vision.digitalink.recognition.DigitalInkRecognizerOptions
+import com.google.mlkit.vision.digitalink.recognition.Ink
+
 import tw.edu.pu.csim.s411412442.myapplication.ui.theme.S411412442Theme
+
+// 儲存每個塗鴉點的座標與時間
+data class DrawPoint(
+    val x: Float,
+    val y: Float,
+    val time: Long
+)
 
 class MainActivity : ComponentActivity() {
 
@@ -66,9 +84,19 @@ fun ExamScreen(modifier: Modifier = Modifier) {
         mutableStateListOf<Path>()
     }
 
+    // 儲存所有筆畫座標
+    val completedStrokes = remember {
+        mutableStateListOf<List<DrawPoint>>()
+    }
+
     // 目前正在繪製的路徑
     var currentPath by remember {
         mutableStateOf<Path?>(null)
+    }
+
+    // 目前正在繪製的座標
+    var currentPoints by remember {
+        mutableStateOf<MutableList<DrawPoint>?>(null)
     }
 
     // 即時重繪觸發器
@@ -76,9 +104,202 @@ fun ExamScreen(modifier: Modifier = Modifier) {
         mutableIntStateOf(0)
     }
 
-    // 清除後顯示提示文字
+    // 顯示提示文字
     var showHint by remember {
+        mutableStateOf(true)
+    }
+
+    // 辨識結果
+    var recognitionMessage by remember {
+        mutableStateOf("")
+    }
+
+    // 辨識中狀態
+    var isRecognizing by remember {
         mutableStateOf(false)
+    }
+
+    // ML Kit AutoDraw 辨識功能
+    fun recognizeDrawing() {
+
+        if (completedStrokes.isEmpty()) {
+            recognitionMessage = "請先在畫布上塗鴉！"
+            return
+        }
+
+        if (isRecognizing) {
+            return
+        }
+
+        // 固定按下辨識時的題目
+        val targetAnimal = selectedAnimal
+
+        isRecognizing = true
+        recognitionMessage = "正在準備辨識模型..."
+
+        try {
+
+            // 指定 AutoDraw 模型
+            val modelIdentifier =
+                DigitalInkRecognitionModelIdentifier.fromLanguageTag(
+                    "zxx-Zsym-x-autodraw"
+                )
+
+            if (modelIdentifier == null) {
+                recognitionMessage = "找不到 AutoDraw 模型"
+                isRecognizing = false
+                return
+            }
+
+            val model = DigitalInkRecognitionModel.builder(
+                modelIdentifier
+            ).build()
+
+            val remoteModelManager = RemoteModelManager.getInstance()
+
+            // 將畫筆資料轉換成 ML Kit Ink
+            val inkBuilder = Ink.builder()
+
+            completedStrokes.forEach { strokePoints ->
+
+                val strokeBuilder = Ink.Stroke.builder()
+
+                strokePoints.forEach { point ->
+
+                    strokeBuilder.addPoint(
+                        Ink.Point.create(
+                            point.x,
+                            point.y,
+                            point.time
+                        )
+                    )
+                }
+
+                inkBuilder.addStroke(strokeBuilder.build())
+            }
+
+            val ink = inkBuilder.build()
+
+            // 開始辨識
+            fun startRecognition() {
+
+                val recognizer = DigitalInkRecognition.getClient(
+                    DigitalInkRecognizerOptions.builder(model).build()
+                )
+
+                recognitionMessage = "正在辨識塗鴉..."
+
+                recognizer.recognize(ink)
+                    .addOnSuccessListener { result ->
+
+                        if (result.candidates.isNotEmpty()) {
+
+                            // 取得前三個辨識結果
+                            val candidates = result.candidates
+                                .take(3)
+                                .map { it.text }
+
+                            // 轉成小寫方便比對
+                            val recognizedWords = candidates.map {
+                                it.trim().lowercase()
+                            }
+
+                            // 根據選擇的動物設定正確答案
+                            val correctAnswers = when (targetAnimal) {
+
+                                "幸福魚" -> listOf("fish")
+
+                                "喜樂羊" -> listOf("sheep")
+
+                                "平安鴿" -> listOf("dove", "bird")
+
+                                else -> emptyList()
+                            }
+
+                            // 比對辨識結果
+                            val isCorrect = recognizedWords.any { word ->
+                                correctAnswers.any { answer ->
+                                    word == answer
+                                }
+                            }
+
+                            // 顯示辨識結果及答題結果
+                            recognitionMessage =
+                                "辨識結果：\n" +
+                                        candidates.joinToString("\n") {
+                                            "• $it"
+                                        } +
+                                        "\n\n" +
+                                        if (isCorrect) {
+                                            "答對了"
+                                        } else {
+                                            "與題目不符"
+                                        }
+
+                        } else {
+
+                            recognitionMessage =
+                                "無法辨識，請重新塗鴉！"
+                        }
+
+                        isRecognizing = false
+                        recognizer.close()
+                    }
+                    .addOnFailureListener { error ->
+
+                        recognitionMessage =
+                            "辨識失敗：${error.localizedMessage}"
+
+                        isRecognizing = false
+                        recognizer.close()
+                    }
+            }
+
+            // 檢查模型是否已下載
+            remoteModelManager.isModelDownloaded(model)
+                .addOnSuccessListener { downloaded ->
+
+                    if (downloaded) {
+
+                        startRecognition()
+
+                    } else {
+
+                        recognitionMessage = "正在下載辨識模型..."
+
+                        remoteModelManager.download(
+                            model,
+                            DownloadConditions.Builder().build()
+                        )
+                            .addOnSuccessListener {
+
+                                recognitionMessage = "模型下載完成"
+                                startRecognition()
+                            }
+                            .addOnFailureListener { error ->
+
+                                recognitionMessage =
+                                    "模型下載失敗：${error.localizedMessage}"
+
+                                isRecognizing = false
+                            }
+                    }
+                }
+                .addOnFailureListener { error ->
+
+                    recognitionMessage =
+                        "模型檢查失敗：${error.localizedMessage}"
+
+                    isRecognizing = false
+                }
+
+        } catch (error: Exception) {
+
+            recognitionMessage =
+                "辨識初始化失敗：${error.localizedMessage}"
+
+            isRecognizing = false
+        }
     }
 
     Row(
@@ -126,6 +347,7 @@ fun ExamScreen(modifier: Modifier = Modifier) {
                     selected = selectedAnimal == "幸福魚",
                     onClick = {
                         selectedAnimal = "幸福魚"
+                        recognitionMessage = ""
                     }
                 )
 
@@ -139,6 +361,7 @@ fun ExamScreen(modifier: Modifier = Modifier) {
                     selected = selectedAnimal == "喜樂羊",
                     onClick = {
                         selectedAnimal = "喜樂羊"
+                        recognitionMessage = ""
                     }
                 )
 
@@ -152,6 +375,7 @@ fun ExamScreen(modifier: Modifier = Modifier) {
                     selected = selectedAnimal == "平安鴿",
                     onClick = {
                         selectedAnimal = "平安鴿"
+                        recognitionMessage = ""
                     }
                 )
             }
@@ -165,7 +389,7 @@ fun ExamScreen(modifier: Modifier = Modifier) {
                 .padding(8.dp)
         ) {
 
-            // 辨識、清除按鈕及提示文字
+            // 辨識、清除按鈕及結果文字
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -176,7 +400,9 @@ fun ExamScreen(modifier: Modifier = Modifier) {
                 Button(
                     onClick = {
                         showHint = false
+                        recognizeDrawing()
                     },
+                    enabled = !isRecognizing,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = Color(0xFF65518F)
                     )
@@ -187,12 +413,17 @@ fun ExamScreen(modifier: Modifier = Modifier) {
                 // 清除按鈕
                 Button(
                     onClick = {
+
                         paths.clear()
+                        completedStrokes.clear()
+
                         currentPath = null
+                        currentPoints = null
+
                         redrawTrigger++
 
-                        // 清除後顯示提示
                         showHint = true
+                        recognitionMessage = ""
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = Color(0xFF65518F)
@@ -201,14 +432,23 @@ fun ExamScreen(modifier: Modifier = Modifier) {
                     Text("清除")
                 }
 
-                // 清除後顯示提示文字
-                if (showHint) {
-                    Text(
-                        text = "請在畫布塗鴉，並按「辨識」",
-                        fontSize = 12.sp,
-                        color = Color.Black
-                    )
-                }
+                // 顯示辨識結果或提示文字
+                Text(
+                    text = if (recognitionMessage.isNotEmpty()) {
+                        recognitionMessage
+                    } else if (showHint) {
+                        "請在畫布塗鴉，並按「辨識」"
+                    } else {
+                        ""
+                    },
+                    fontSize = 12.sp,
+                    color = if (recognitionMessage.contains("答對了")) {
+                        Color(0xFF2E7D32)
+                    } else {
+                        Color.Black
+                    },
+                    modifier = Modifier.weight(1f)
+                )
             }
 
             Spacer(
@@ -237,8 +477,17 @@ fun ExamScreen(modifier: Modifier = Modifier) {
                                 currentPath = newPath
                                 paths.add(newPath)
 
-                                // 開始畫圖後隱藏提示
+                                currentPoints = mutableListOf(
+                                    DrawPoint(
+                                        offset.x,
+                                        offset.y,
+                                        SystemClock.uptimeMillis()
+                                    )
+                                )
+
                                 showHint = false
+                                recognitionMessage = ""
+
                                 redrawTrigger++
                             },
 
@@ -252,18 +501,40 @@ fun ExamScreen(modifier: Modifier = Modifier) {
                                     position.y
                                 )
 
+                                currentPoints?.add(
+                                    DrawPoint(
+                                        position.x,
+                                        position.y,
+                                        SystemClock.uptimeMillis()
+                                    )
+                                )
+
                                 redrawTrigger++
 
                                 change.consume()
                             },
 
                             onDragEnd = {
+
+                                currentPoints?.let {
+                                    completedStrokes.add(it.toList())
+                                }
+
                                 currentPath = null
+                                currentPoints = null
+
                                 redrawTrigger++
                             },
 
                             onDragCancel = {
+
+                                currentPoints?.let {
+                                    completedStrokes.add(it.toList())
+                                }
+
                                 currentPath = null
+                                currentPoints = null
+
                                 redrawTrigger++
                             }
                         )
